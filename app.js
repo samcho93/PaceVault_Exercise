@@ -390,6 +390,7 @@ certImageInput.addEventListener('change', async (e) => {
     certPreviewImg.classList.remove('hidden');
     uploadPlaceholder.classList.add('hidden');
     runOcrBtn.disabled = false;
+    if (typeof runAiVisionBtn !== 'undefined') runAiVisionBtn.disabled = false;
     showToast('기록증 이미지가 준비되었습니다. [텍스트 인식]을 눌러주세요.');
   } catch (err) {
     console.error(err);
@@ -422,6 +423,8 @@ runOcrBtn.addEventListener('click', async () => {
 
   progressBox.classList.remove('hidden');
   runOcrBtn.disabled = true;
+  if (typeof runAiVisionBtn !== 'undefined') runAiVisionBtn.disabled = true;
+  const aiBox = document.getElementById('aiCertInsightBox'); if (aiBox) aiBox.classList.add('hidden');
 
   try {
     statusText.textContent = '이미지 대비 및 해상도 최적화 중...';
@@ -467,6 +470,7 @@ runOcrBtn.addEventListener('click', async () => {
     showToast('텍스트 인식에 실패했습니다. 직접 입력하거나 네트워크 연결을 확인해 주세요.');
   } finally {
     runOcrBtn.disabled = false;
+    if (typeof runAiVisionBtn !== 'undefined') runAiVisionBtn.disabled = false;
   }
 });
 
@@ -516,6 +520,8 @@ function resetRegistrationForm() {
   certPreviewImg.classList.add('hidden');
   uploadPlaceholder.classList.remove('hidden');
   runOcrBtn.disabled = true;
+  if (typeof runAiVisionBtn !== 'undefined') runAiVisionBtn.disabled = true;
+  const aiBox = document.getElementById('aiCertInsightBox'); if (aiBox) aiBox.classList.add('hidden');
   document.getElementById('ocrProgressBox').classList.add('hidden');
   document.getElementById('rawOcrDetails').classList.add('hidden');
   updateLiveCalcPreview();
@@ -1004,5 +1010,462 @@ function refreshAllViews() {
   document.getElementById('eventDate').valueAsDate = new Date();
   await initDB();
   allRecords = await getAllRecordsFromDB();
+  updateAiBadgeUI();
   refreshAllViews();
 })();
+
+
+// ------------------------------------------
+// 10. LLM 설정 관리 & AI 비전 기록증 분석 엔진
+// ------------------------------------------
+const AI_CONFIG_KEY = 'pacevault_ai_config_v1';
+
+const PROVIDER_DEFAULTS = {
+  gemini: {
+    label: 'Google Gemini',
+    defaultModel: 'gemini-2.5-flash',
+    presets: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'],
+    placeholderKey: 'AIzaSy...'
+  },
+  openai: {
+    label: 'OpenAI',
+    defaultModel: 'gpt-4o-mini',
+    presets: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1-mini'],
+    placeholderKey: 'sk-proj-...'
+  },
+  anthropic: {
+    label: 'Anthropic Claude',
+    defaultModel: 'claude-3-5-sonnet-latest',
+    presets: ['claude-3-5-sonnet-latest', 'claude-3-5-haiku-latest'],
+    placeholderKey: 'sk-ant-...'
+  },
+  custom: {
+    label: 'Custom OpenAI-Compatible',
+    defaultModel: 'google/gemini-2.5-flash',
+    presets: ['google/gemini-2.5-flash', 'openai/gpt-4o-mini'],
+    placeholderKey: 'sk-or-...'
+  }
+};
+
+function getAiConfig() {
+  try {
+    const raw = localStorage.getItem(AI_CONFIG_KEY);
+    if (!raw) return null;
+    const cfg = JSON.parse(raw);
+    if (!cfg || !cfg.apiKey) return null;
+    return cfg;
+  } catch {
+    return null;
+  }
+}
+
+function updateAiBadgeUI() {
+  const cfg = getAiConfig();
+  const badge = document.getElementById('activeAiBadge');
+  if (!badge) return;
+  if (cfg && cfg.apiKey) {
+    const pName = PROVIDER_DEFAULTS[cfg.provider]?.label || cfg.provider;
+    badge.textContent = `🤖 ${pName} (${cfg.model})`;
+    badge.style.background = 'rgba(16, 185, 129, 0.18)';
+    badge.style.color = '#34d399';
+  } else {
+    badge.textContent = 'AI 미설정 (기본 OCR)';
+    badge.style.background = 'rgba(56, 189, 248, 0.15)';
+    badge.style.color = '#38bdf8';
+  }
+}
+
+function renderProviderPresets(provider) {
+  const info = PROVIDER_DEFAULTS[provider] || PROVIDER_DEFAULTS.gemini;
+  const chipsEl = document.getElementById('modelPresetChips');
+  const customGroup = document.getElementById('customEndpointGroup');
+  const keyInput = document.getElementById('aiApiKeyInput');
+
+  keyInput.placeholder = info.placeholderKey;
+  if (provider === 'custom') {
+    customGroup.classList.remove('hidden');
+  } else {
+    customGroup.classList.add('hidden');
+  }
+
+  chipsEl.innerHTML = info.presets
+    .map((m) => `<button type="button" class="chip-btn" data-model="${m}">${m}</button>`)
+    .join('');
+
+  chipsEl.querySelectorAll('.chip-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.getElementById('aiModelInput').value = btn.dataset.model;
+    });
+  });
+}
+
+// AI 설정 모달 제어
+const aiSettingsModal = document.getElementById('aiSettingsModal');
+const aiProviderSelect = document.getElementById('aiProviderSelect');
+
+document.getElementById('aiSettingsBtn').addEventListener('click', () => {
+  const saved = getAiConfig();
+  const provider = saved?.provider || 'gemini';
+  aiProviderSelect.value = provider;
+  renderProviderPresets(provider);
+  document.getElementById('aiModelInput').value = saved?.model || PROVIDER_DEFAULTS[provider].defaultModel;
+  document.getElementById('aiApiKeyInput').value = saved?.apiKey || '';
+  document.getElementById('aiEndpointInput').value = saved?.endpoint || '';
+  document.getElementById('aiTestStatus').classList.add('hidden');
+  aiSettingsModal.classList.remove('hidden');
+});
+
+document.getElementById('closeAiBtn').addEventListener('click', () => aiSettingsModal.classList.add('hidden'));
+document.getElementById('closeAiBackdrop').addEventListener('click', () => aiSettingsModal.classList.add('hidden'));
+
+aiProviderSelect.addEventListener('change', (e) => {
+  const provider = e.target.value;
+  renderProviderPresets(provider);
+  document.getElementById('aiModelInput').value = PROVIDER_DEFAULTS[provider].defaultModel;
+});
+
+document.getElementById('toggleApiKeyVisBtn').addEventListener('click', () => {
+  const inp = document.getElementById('aiApiKeyInput');
+  inp.type = inp.type === 'password' ? 'text' : 'password';
+});
+
+document.getElementById('saveAiConfigBtn').addEventListener('click', () => {
+  const provider = aiProviderSelect.value;
+  const model = document.getElementById('aiModelInput').value.trim() || PROVIDER_DEFAULTS[provider].defaultModel;
+  const apiKey = document.getElementById('aiApiKeyInput').value.trim();
+  const endpoint = document.getElementById('aiEndpointInput').value.trim();
+
+  if (!apiKey) {
+    showToast('API Key를 입력해 주세요.');
+    return;
+  }
+  if (provider === 'custom' && !endpoint) {
+    showToast('커스텀 API 엔드포인트 URL을 입력해 주세요.');
+    return;
+  }
+
+  localStorage.setItem(AI_CONFIG_KEY, JSON.stringify({ provider, model, apiKey, endpoint }));
+  updateAiBadgeUI();
+  aiSettingsModal.classList.add('hidden');
+  showToast('AI 설정 및 API Key가 저장되었습니다!');
+});
+
+document.getElementById('clearAiConfigBtn').addEventListener('click', () => {
+  localStorage.removeItem(AI_CONFIG_KEY);
+  document.getElementById('aiApiKeyInput').value = '';
+  updateAiBadgeUI();
+  showToast('저장된 API Key가 삭제되었습니다.');
+});
+
+// 통합 LLM 호출 헬퍼 (이미지 비전 + 텍스트 전용 모두 지원)
+async function callVisionOrTextLLM({ config, prompt, imageDataUrl = null, jsonMode = false }) {
+  const { provider, model, apiKey, endpoint } = config;
+
+  let base64Data = null;
+  let mimeType = 'image/jpeg';
+  if (imageDataUrl) {
+    const match = imageDataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/);
+    if (match) {
+      mimeType = match[1];
+      base64Data = match[2];
+    }
+  }
+
+  // 1) Google Gemini API
+  if (provider === 'gemini') {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const parts = [];
+    if (base64Data) {
+      parts.push({ inlineData: { mimeType, data: base64Data } });
+    }
+    parts.push({ text: prompt });
+
+    const body = {
+      contents: [{ role: 'user', parts }],
+      generationConfig: {
+        temperature: 0.15
+      }
+    };
+    if (jsonMode) {
+      body.generationConfig.responseMimeType = 'application/json';
+    }
+
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data?.error?.message || `Gemini API 오류 (${res.status})`);
+    }
+    return data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+  }
+
+  // 2) Anthropic Claude API
+  if (provider === 'anthropic') {
+    const content = [];
+    if (base64Data) {
+      content.push({
+        type: 'image',
+        source: { type: 'base64', media_type: mimeType, data: base64Data }
+      });
+    }
+    content.push({ type: 'text', text: prompt });
+
+    const res = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': apiKey,
+        'anthropic-version': '2023-06-01',
+        'anthropic-dangerous-direct-browser-access': 'true'
+      },
+      body: JSON.stringify({
+        model,
+        max_tokens: 1400,
+        temperature: 0.15,
+        messages: [{ role: 'user', content }]
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data?.error?.message || `Anthropic API 오류 (${res.status})`);
+    }
+    return data?.content?.[0]?.text || '';
+  }
+
+  // 3) OpenAI 또는 OpenAI 호환 엔드포인트
+  const targetUrl = provider === 'custom' && endpoint
+    ? endpoint
+    : 'https://api.openai.com/v1/chat/completions';
+
+  const userContent = [];
+  if (base64Data) {
+    userContent.push({
+      type: 'image_url',
+      image_url: { url: imageDataUrl }
+    });
+  }
+  userContent.push({ type: 'text', text: prompt });
+
+  const payload = {
+    model,
+    temperature: 0.15,
+    messages: [
+      { role: 'user', content: base64Data ? userContent : prompt }
+    ]
+  };
+  if (jsonMode && provider === 'openai') {
+    payload.response_format = { type: 'json_object' };
+  }
+
+  const res = await fetch(targetUrl, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${apiKey}`
+    },
+    body: JSON.stringify(payload)
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data?.error?.message || `API 오류 (${res.status})`);
+  }
+  return data?.choices?.[0]?.message?.content || '';
+}
+
+// API 연결 테스트 버튼
+document.getElementById('testAiConfigBtn').addEventListener('click', async () => {
+  const provider = aiProviderSelect.value;
+  const model = document.getElementById('aiModelInput').value.trim() || PROVIDER_DEFAULTS[provider].defaultModel;
+  const apiKey = document.getElementById('aiApiKeyInput').value.trim();
+  const endpoint = document.getElementById('aiEndpointInput').value.trim();
+  const statusEl = document.getElementById('aiTestStatus');
+
+  if (!apiKey) {
+    statusEl.className = 'ai-status-msg error';
+    statusEl.textContent = 'API Key를 먼저 입력해 주세요.';
+    statusEl.classList.remove('hidden');
+    return;
+  }
+
+  statusEl.className = 'ai-status-msg';
+  statusEl.textContent = '연결 테스트 중...';
+  statusEl.classList.remove('hidden');
+
+  try {
+    const reply = await callVisionOrTextLLM({
+      config: { provider, model, apiKey, endpoint },
+      prompt: '연결 테스트입니다. "OK"라고만 짧게 답하세요.'
+    });
+    statusEl.className = 'ai-status-msg';
+    statusEl.textContent = `✅ 연결 성공! 응답: ${reply.slice(0, 60)}`;
+  } catch (err) {
+    statusEl.className = 'ai-status-msg error';
+    statusEl.textContent = `❌ 연결 실패: ${err.message}`;
+  }
+});
+
+// AI 기록증 비전 정밀 분석 실행
+const runAiVisionBtn = document.getElementById('runAiVisionBtn');
+
+runAiVisionBtn.addEventListener('click', async () => {
+  if (!currentUploadedImageBase64) return;
+  const config = getAiConfig();
+  if (!config) {
+    showToast('먼저 상단의 [🤖 AI 설정]에서 LLM과 API Key를 등록해 주세요.');
+    document.getElementById('aiSettingsBtn').click();
+    return;
+  }
+
+  const progressBox = document.getElementById('ocrProgressBox');
+  const statusText = document.getElementById('ocrStatusText');
+  const percentText = document.getElementById('ocrPercentText');
+  const progressBar = document.getElementById('ocrProgressBar');
+  const insightBox = document.getElementById('aiCertInsightBox');
+
+  progressBox.classList.remove('hidden');
+  insightBox.classList.add('hidden');
+  runAiVisionBtn.disabled = true;
+  runOcrBtn.disabled = true;
+
+  statusText.textContent = `🤖 ${PROVIDER_DEFAULTS[config.provider]?.label || 'AI'}가 기록증 이미지를 분석하고 있습니다...`;
+  percentText.textContent = '50%';
+  progressBar.style.width = '50%';
+
+  const visionPrompt = `당신은 마라톤·사이클·수영·철인3종 등 운동 기록증(완주증) 판독 및 퍼포먼스 분석 전문가입니다.
+첨부된 운동 기록증 이미지를 정밀 판독하여 아래 JSON 스키마로만 응답하세요.
+주의사항:
+1. Net Time(실제 기록)과 Gun/Gross Time이 모두 있으면 Net Time을 완주 시간(hours, minutes, seconds)으로 우선 채택하고, 두 기록의 차이를 analysisComment에 언급하세요.
+2. 대회명(eventName), 날짜(date: YYYY-MM-DD), 운동종목(sportType: "마라톤", "사이클", "수영", "철인3종", "등산/트레일", "기타" 중 택1), 거리(distanceKm: 숫자), 코스구분(courseCategory: "Full (42.195km)", "Half (21.0975km)", "10K (10km)", "5K (5km)", "직접입력" 중 택1)을 정확히 추출하세요.
+3. 구간별 스플릿(5K, 10K, Half 등)이나 페이스 변화가 보이면 analysisComment에 페이스 전략 평가(예: 네거티브 스플릿 여부, 후반 페이스 유지력, 다음 대회 팁)를 한국어 3~4줄로 요약해 주세요.
+4. 이미지에서 확인되지 않는 숫자 필드는 null, 문자열은 ""로 두세요.
+
+반환 JSON 형식:
+{
+  "eventName": "string",
+  "sportType": "마라톤 | 사이클 | 수영 | 철인3종 | 등산/트레일 | 기타",
+  "date": "YYYY-MM-DD",
+  "courseCategory": "Full (42.195km) | Half (21.0975km) | 10K (10km) | 5K (5km) | 직접입력",
+  "distanceKm": number | null,
+  "hours": number,
+  "minutes": number,
+  "seconds": number,
+  "bibNumber": "string",
+  "rankInfo": "string",
+  "avgHeartRate": number | null,
+  "calories": number | null,
+  "extractedSummary": "기록증에서 읽은 주요 원문 요약",
+  "analysisComment": "AI 코치의 기록 및 구간 페이스 분석 코멘트 (한국어)"
+}`;
+
+  try {
+    const rawResponse = await callVisionOrTextLLM({
+      config,
+      prompt: visionPrompt,
+      imageDataUrl: currentUploadedImageBase64,
+      jsonMode: true
+    });
+
+    // JSON 추출
+    const jsonMatch = rawResponse.match(/\{[\s\S]*\}/);
+    if (!jsonMatch) throw new Error('AI 응답에서 JSON 데이터를 파싱할 수 없습니다.');
+    const parsed = JSON.parse(jsonMatch[0]);
+
+    applyParsedToForm(parsed);
+
+    // 원문 영역에도 요약 표시
+    if (parsed.extractedSummary) {
+      const rawBox = document.getElementById('rawOcrDetails');
+      rawBox.classList.remove('hidden');
+      document.getElementById('rawOcrText').value = parsed.extractedSummary;
+    }
+
+    // AI 코치 코멘트 표시 및 메모 자동 제안
+    if (parsed.analysisComment) {
+      insightBox.innerHTML = `<strong>🤖 AI 기록증 분석 리포트</strong>
+${parsed.analysisComment}`;
+      insightBox.classList.remove('hidden');
+      const memoEl = document.getElementById('memo');
+      if (!memoEl.value.trim()) {
+        memoEl.value = parsed.analysisComment;
+      }
+    }
+
+    statusText.textContent = '✨ AI 정밀 분석 완료! 폼에 자동 입력된 내용을 확인하세요.';
+    percentText.textContent = '100%';
+    progressBar.style.width = '100%';
+    showToast('AI가 기록증을 정확히 분석했습니다!');
+  } catch (err) {
+    console.error('AI Vision Error:', err);
+    statusText.textContent = `❌ AI 분석 오류: ${err.message}`;
+    showToast(`AI 분석 실패: ${err.message}`);
+  } finally {
+    runAiVisionBtn.disabled = false;
+    runOcrBtn.disabled = false;
+  }
+});
+
+// 대시보드: AI 전체 기록 추이 코칭 분석
+document.getElementById('runAiTrendCoachBtn').addEventListener('click', async () => {
+  const config = getAiConfig();
+  if (!config) {
+    showToast('먼저 상단의 [🤖 AI 설정]에서 LLM과 API Key를 등록해 주세요.');
+    document.getElementById('aiSettingsBtn').click();
+    return;
+  }
+
+  if (allRecords.length === 0) {
+    showToast('분석할 운동 기록이 없습니다. 먼저 기록증을 등록해 주세요.');
+    return;
+  }
+
+  const btn = document.getElementById('runAiTrendCoachBtn');
+  const resultBox = document.getElementById('aiTrendCoachResult');
+  btn.disabled = true;
+  btn.textContent = '⏳ 분석 중...';
+  resultBox.classList.remove('hidden');
+  resultBox.textContent = 'AI 코치가 전체 운동 히스토리와 페이스 변화를 분석하고 있습니다...';
+
+  const summaryRecords = [...allRecords]
+    .sort((a, b) => new Date(a.date) - new Date(b.date))
+    .map((r) => ({
+      date: r.date,
+      sport: r.sportType,
+      event: r.eventName,
+      distanceKm: r.distanceKm,
+      time: formatSecondsToHMS(r.totalSeconds),
+      pace: formatPace(r.totalSeconds, r.distanceKm),
+      speedKmh: r.speedKmh,
+      avgHR: r.avgHeartRate,
+      rank: r.rankInfo,
+      memo: r.memo
+    }));
+
+  const coachPrompt = `당신은 엘리트 러닝·지구력 스포츠 데이터 코치입니다.
+아래는 사용자의 시계열 운동 기록 목록입니다:
+${JSON.stringify(summaryRecords, null, 2)}
+
+위 데이터를 바탕으로 다음 4가지 항목을 간결하고 실용적인 한국어로 브리핑해 주세요 (불필요한 인사말 생략):
+1. 📈 **기록 및 페이스 성장 추이 평가**: 과거 대비 거리·속도·페이스 변화의 핵심 흐름
+2. 💪 **강점 및 특징**: 가장 돋보이는 기록이나 지구력/스피드 강점
+3. 🎯 **다음 목표 기록 및 페이스 제안**: 현실적인 차기 목표 완주 시간과 목표 페이스(분/km)
+4. 👟 **훈련 포인트**: 목표 달성을 위한 핵심 훈련(인터벌, LSD, 회복주 등) 1~2가지`;
+
+  try {
+    const analysisText = await callVisionOrTextLLM({
+      config,
+      prompt: coachPrompt,
+      jsonMode: false
+    });
+    resultBox.textContent = analysisText.trim();
+    showToast('AI 퍼포먼스 분석이 완료되었습니다!');
+  } catch (err) {
+    resultBox.textContent = `분석 중 오류가 발생했습니다: ${err.message}`;
+    showToast('AI 분석 요청에 실패했습니다.');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '✨ AI 추이 분석 실행';
+  }
+});

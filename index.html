@@ -30,6 +30,9 @@
         <button id="installBtn" class="btn btn-outline btn-sm hidden" title="홈 화면에 앱 설치">
           📲 앱 설치
         </button>
+        <button id="aiSettingsBtn" class="btn btn-outline btn-sm" title="LLM API 키 및 모델 설정">
+          🤖 AI 설정
+        </button>
         <button id="backupBtn" class="btn btn-ghost btn-sm" title="데이터 백업/복원">
           💾 백업
         </button>
@@ -114,17 +117,29 @@
             <canvas id="sportDoughnutChart"></canvas>
           </div>
         </div>
+
+        <!-- AI 퍼포먼스 종합 분석 리포트 -->
+        <div class="card ai-coach-card">
+          <div class="card-header">
+            <h2>🧠 AI 퍼포먼스 & 성장 추이 코칭</h2>
+            <button type="button" id="runAiTrendCoachBtn" class="btn btn-primary btn-sm">✨ AI 추이 분석 실행</button>
+          </div>
+          <p class="help-text">
+            저장된 전체 기록(거리, 페이스, 심박수, 추이)을 설정된 LLM이 분석하여 강점과 다음 목표 페이스 전략을 제안합니다.
+          </p>
+          <div id="aiTrendCoachResult" class="ai-result-box hidden"></div>
+        </div>
       </section>
 
       <!-- 탭 2: 기록증 OCR 인식 & 등록 -->
       <section id="tab-register" class="tab-panel">
         <div class="card">
           <div class="card-header">
-            <h2>📷 운동 기록증 스캔 (OCR 자동 인식)</h2>
-            <span class="badge badge-info">한국어 + 영어 지원</span>
+            <h2>📷 운동 기록증 스캔 (AI 비전 & OCR)</h2>
+            <span id="activeAiBadge" class="badge badge-info">AI 미설정 (기본 OCR)</span>
           </div>
           <p class="help-text">
-            마라톤 모바일 기록증 캡처 이미지나 종이 기록증 사진을 업로드하면 대회명, 날짜, 종목/거리, 완주 기록을 자동으로 추출합니다.
+            <strong>🤖 AI 기록증 정밀 분석</strong>을 사용하면 화려한 배경·특수 폰트·Net/Gross 기록 구분까지 정확하게 추출하고 기록 분석 코멘트를 제공합니다.
           </p>
 
           <!-- 이미지 업로드 드롭존 -->
@@ -138,10 +153,14 @@
             <img id="certPreviewImg" class="cert-preview hidden" alt="기록증 미리보기" />
           </div>
 
-          <div class="upload-actions">
-            <button type="button" id="selectImgBtn" class="btn btn-secondary">🖼️ 이미지 불러오기</button>
-            <button type="button" id="runOcrBtn" class="btn btn-primary" disabled>🔍 기록증 텍스트 인식</button>
+          <div class="upload-actions-3">
+            <button type="button" id="selectImgBtn" class="btn btn-secondary">🖼️ 이미지 선택</button>
+            <button type="button" id="runAiVisionBtn" class="btn btn-primary" disabled>🤖 AI 정밀 분석</button>
+            <button type="button" id="runOcrBtn" class="btn btn-ghost" disabled>🔍 무료 OCR</button>
           </div>
+
+          <!-- AI 기록증 분석 코멘트 결과 -->
+          <div id="aiCertInsightBox" class="ai-result-box hidden" style="margin-top:12px;"></div>
 
           <!-- OCR 진행 상태 표시 -->
           <div id="ocrProgressBox" class="ocr-progress hidden">
@@ -336,6 +355,61 @@
             <input type="file" id="importJsonInput" accept=".json" hidden />
           </label>
           <button id="loadSampleBtn" class="btn btn-outline btn-block">✨ 샘플 마라톤/운동 데이터 추가하기</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- AI / LLM API 설정 모달 -->
+  <div id="aiSettingsModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" id="closeAiBackdrop"></div>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>🤖 AI (LLM) 엔진 및 API Key 설정</h3>
+        <button id="closeAiBtn" class="btn-icon">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="help-text">
+          입력한 API Key는 외부 서버로 전송되지 않고 <strong>현재 브라우저(localStorage)에만 안전하게 보관</strong>되며, 해당 AI 제공사 API와 직접 통신합니다.
+        </p>
+
+        <div class="form-grid">
+          <div class="form-group full">
+            <label for="aiProviderSelect">AI 제공사 (Provider)</label>
+            <select id="aiProviderSelect">
+              <option value="gemini">Google Gemini (추천 - 빠르고 정확한 비전 인식)</option>
+              <option value="openai">OpenAI (GPT-4o / GPT-4.1 등)</option>
+              <option value="anthropic">Anthropic Claude (Claude Sonnet / Haiku)</option>
+              <option value="custom">OpenAI 호환 커스텀 엔드포인트 (OpenRouter, Groq, 로컬 등)</option>
+            </select>
+          </div>
+
+          <div class="form-group full">
+            <label for="aiModelInput">모델명 (Model ID)</label>
+            <input type="text" id="aiModelInput" placeholder="예: gemini-2.5-flash" />
+            <div class="model-presets" id="modelPresetChips"></div>
+          </div>
+
+          <div class="form-group full hidden" id="customEndpointGroup">
+            <label for="aiEndpointInput">API Base URL (Chat Completions 엔드포인트)</label>
+            <input type="url" id="aiEndpointInput" placeholder="https://openrouter.ai/api/v1/chat/completions" />
+          </div>
+
+          <div class="form-group full">
+            <label for="aiApiKeyInput">API Key *</label>
+            <div style="display:flex; gap:8px;">
+              <input type="password" id="aiApiKeyInput" placeholder="sk-... 또는 AIza..." autocomplete="off" />
+              <button type="button" id="toggleApiKeyVisBtn" class="btn btn-secondary btn-sm" style="flex-shrink:0;">👁️</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="aiTestStatus" class="ai-status-msg hidden" style="margin-top:12px;"></div>
+
+        <div class="backup-actions" style="margin-top:16px;">
+          <button type="button" id="saveAiConfigBtn" class="btn btn-primary btn-block">💾 AI 설정 저장하기</button>
+          <button type="button" id="testAiConfigBtn" class="btn btn-secondary btn-block">🔌 API 연결 테스트</button>
+          <button type="button" id="clearAiConfigBtn" class="btn btn-danger btn-block">🗑️ 저장된 API Key 삭제</button>
         </div>
       </div>
     </div>

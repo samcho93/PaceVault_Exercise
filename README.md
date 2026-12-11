@@ -25,3 +25,11 @@ Service Worker와 카메라/파일 API는 보안 컨텍스트(`http://localhost`
 python -m http.server 8080
 ```
 브라우저에서 `http://localhost:8080` 으로 접속한 뒤, 주소창의 **[앱 설치]** 버튼 또는 모바일 브라우저 메뉴의 **[홈 화면에 추가]**를 눌러 사용하세요.
+
+## 🤖 AI (LLM) 기록증 정밀 분석 기능
+상단 헤더의 **[🤖 AI 설정]** 버튼에서 본인의 API Key를 등록하면 비전(Vision) LLM이 기록증 이미지를 직접 판독하고 코칭 리포트를 생성합니다.
+- **지원 제공사**: Google Gemini (`gemini-2.5-flash` 등), OpenAI (`gpt-4o-mini`, `gpt-4o` 등), Anthropic Claude (`claude-3-5-sonnet-latest` 등), OpenAI 호환 커스텀 엔드포인트(OpenRouter 등)
+- **보안**: 입력한 API Key는 외부 중계 서버 없이 사용자 기기 브라우저(`localStorage`)에만 저장됩니다.
+- **주요 AI 기능**:
+  1. **기록증 AI 정밀 분석**: Net Time / Gross Time 구분, 구간 스플릿 기반 페이스 전략 코멘트 및 폼 자동 입력
+  2. **AI 퍼포먼스 & 성장 추이 코칭**: 대시보드에서 누적된 전체 기록을 종합 분석하여 차기 목표 페이스와 훈련 포인트 제안
