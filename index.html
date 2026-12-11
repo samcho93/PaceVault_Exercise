@@ -154,10 +154,11 @@
             </div>
           </div>
 
-          <!-- OCR 원문 확인 토글 -->
+          <!-- OCR 원문 확인 및 재추출 -->
           <details id="rawOcrDetails" class="raw-ocr-box hidden">
-            <summary>인식된 원본 텍스트 확인 (수동 참고용)</summary>
-            <pre id="rawOcrText"></pre>
+            <summary>인식된 원본 텍스트 확인 및 직접 수정 후 재추출</summary>
+            <textarea id="rawOcrText" rows="5" style="margin-top:8px; font-size:0.8rem;"></textarea>
+            <button type="button" id="reparseOcrBtn" class="btn btn-secondary btn-sm" style="margin-top:8px;">🔄 수정된 텍스트로 자동 채우기</button>
           </details>
         </div>
 

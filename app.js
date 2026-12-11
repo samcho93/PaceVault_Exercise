@@ -132,7 +132,7 @@ function showToast(msg) {
 }
 
 // 기록증 이미지 리사이징 및 압축 (IndexedDB 용량 최적화)
-function compressImage(file, maxWidth = 1200, quality = 0.82) {
+function compressImage(file, maxWidth = 1400, quality = 0.85) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = (event) => {
@@ -159,11 +159,63 @@ function compressImage(file, maxWidth = 1200, quality = 0.82) {
   });
 }
 
+// OCR 인식률 향상을 위한 전처리 (그레이스케일 + 대비 강화 + 확대)
+function preprocessImageForOCR(dataUrl, mode = 'high_contrast') {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const scale = Math.max(1.5, Math.min(2.5, 1800 / Math.max(img.width, 1)));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(img.width * scale);
+      canvas.height = Math.round(img.height * scale);
+      const ctx = canvas.getContext('2d');
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+      const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const d = imgData.data;
+      const contrast = mode === 'threshold' ? 1.8 : 1.35;
+      const factor = (259 * (contrast * 100 + 255)) / (255 * (259 - contrast * 100));
+
+      for (let i = 0; i < d.length; i += 4) {
+        let gray = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+        gray = factor * (gray - 128) + 128;
+        if (mode === 'threshold') {
+          gray = gray > 145 ? 255 : 0;
+        } else {
+          gray = Math.max(0, Math.min(255, gray));
+        }
+        d[i] = d[i + 1] = d[i + 2] = gray;
+      }
+      ctx.putImageData(imgData, 0, 0);
+      resolve(canvas.toDataURL('image/png'));
+    };
+    img.onerror = reject;
+    img.src = dataUrl;
+  });
+}
+
 // ------------------------------------------
 // 4. OCR 텍스트 인식 및 기록증 파싱 엔진
 // ------------------------------------------
+function normalizeOcrConfusions(str) {
+  return str
+    .replace(/[OоО]/g, (m, idx, full) => {
+      const prev = full[idx - 1] || '';
+      const next = full[idx + 1] || '';
+      return /\d/.test(prev) || /\d/.test(next) ? '0' : m;
+    })
+    .replace(/[lI|]/g, (m, idx, full) => {
+      const prev = full[idx - 1] || '';
+      const next = full[idx + 1] || '';
+      return /\d/.test(prev) && /\d/.test(next) ? '1' : m;
+    });
+}
+
 function parseCertificateText(rawText) {
-  const lines = rawText
+  const cleanedRaw = normalizeOcrConfusions(rawText);
+  const lines = cleanedRaw
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter((l) => l.length > 0);
@@ -178,97 +230,138 @@ function parseCertificateText(rawText) {
     minutes: null,
     seconds: null,
     bibNumber: '',
-    rankInfo: ''
+    rankInfo: '',
+    avgHeartRate: null,
+    calories: null
   };
 
-  // 1) 날짜 추출 (YYYY.MM.DD / YYYY-MM-DD / YYYY년 MM월 DD일)
-  const dateRegex = /(20\d{2})[.\-\/년\s]+(0?[1-9]|1[0-2])[.\-\/월\s]+(0?[1-9]|[12]\d|3[01])/;
-  const dateMatch = rawText.match(dateRegex);
-  if (dateMatch) {
-    const y = dateMatch[1];
-    const m = String(dateMatch[2]).padStart(2, '0');
-    const d = String(dateMatch[3]).padStart(2, '0');
-    result.date = `${y}-${m}-${d}`;
+  // 1) 날짜 추출 (YYYY.MM.DD / YYYY-MM-DD / YYYY/MM/DD / YYYY년 MM월 DD일 / YY.MM.DD)
+  const datePatterns = [
+    /(20\d{2})\s*[.\-\/년\s]+\s*(0?[1-9]|1[0-2])\s*[.\-\/월\s]+\s*(0?[1-9]|[12]\d|3[01])/,
+    /\b(\d{2})[.\-](\d{2})[.\-](\d{2})\b/
+  ];
+  for (const pat of datePatterns) {
+    const m = cleanedRaw.match(pat);
+    if (m) {
+      let y = m[1];
+      if (y.length === 2) y = (Number(y) > 70 ? '19' : '20') + y;
+      result.date = `${y}-${String(m[2]).padStart(2, '0')}-${String(m[3]).padStart(2, '0')}`;
+      break;
+    }
   }
 
   // 2) 운동 종목 추론
-  if (/사이클|라이딩|그란폰도|cycle|cycling|granfondo/i.test(rawText)) {
+  if (/사이클|라이딩|그란폰도|cycle|cycling|granfondo|bike/i.test(cleanedRaw)) {
     result.sportType = '사이클';
-  } else if (/수영|swim|swimming|오픈워터/i.test(rawText)) {
+  } else if (/수영|swim|swimming|오픈워터/i.test(cleanedRaw)) {
     result.sportType = '수영';
-  } else if (/철인|트라이애슬론|triathlon|ironman/i.test(rawText)) {
+  } else if (/철인|트라이애슬론|triathlon|ironman/i.test(cleanedRaw)) {
     result.sportType = '철인3종';
-  } else if (/트레일|등산|산악|trail/i.test(rawText)) {
+  } else if (/트레일|등산|산악|trail|hiking/i.test(cleanedRaw)) {
     result.sportType = '등산/트레일';
   }
 
   // 3) 코스 및 거리 추출
-  if (/42\.195|풀코스|full\s*course|full/i.test(rawText)) {
+  if (/42\s*[.,]\s*195|풀코스|full\s*course|\bfull\b/i.test(cleanedRaw)) {
     result.courseCategory = 'Full (42.195km)';
     result.distanceKm = 42.195;
-  } else if (/21\.0975|21\.1|하프|half/i.test(rawText)) {
+  } else if (/21\s*[.,]\s*0975|21\s*[.,]\s*1|하프|half/i.test(cleanedRaw)) {
     result.courseCategory = 'Half (21.0975km)';
     result.distanceKm = 21.0975;
-  } else if (/10\s*km|10k|10킬로/i.test(rawText)) {
+  } else if (/10\s*(?:km|k|킬로)/i.test(cleanedRaw)) {
     result.courseCategory = '10K (10km)';
     result.distanceKm = 10.0;
-  } else if (/5\s*km|5k|5킬로/i.test(rawText)) {
+  } else if (/5\s*(?:km|k|킬로)/i.test(cleanedRaw)) {
     result.courseCategory = '5K (5km)';
     result.distanceKm = 5.0;
   } else {
-    const distMatch = rawText.match(/(\d{1,3}(?:\.\d{1,3})?)\s*(?:km|킬로)/i);
+    const distMatch = cleanedRaw.match(/(\d{1,3}(?:[.,]\d{1,3})?)\s*(?:km|킬로)/i);
     if (distMatch) {
-      result.distanceKm = parseFloat(distMatch[1]);
+      result.distanceKm = parseFloat(distMatch[1].replace(',', '.'));
     }
   }
 
-  // 4) 완주 시간 추출 (HH:MM:SS 또는 MM:SS)
-  const hmsMatches = [...rawText.matchAll(/(\d{1,2})\s*[:：시]\s*([0-5]\d)\s*[:：분]\s*([0-5]\d)/g)];
-  if (hmsMatches.length > 0) {
-    // Net Time / 공식기록 우선 탐색
-    let chosen = hmsMatches[0];
-    for (const line of lines) {
-      if (/net|기록|완주|record|time|official/i.test(line)) {
-        const m = line.match(/(\d{1,2})\s*[:：시]\s*([0-5]\d)\s*[:：분]\s*([0-5]\d)/);
-        if (m) {
-          chosen = m;
-          break;
-        }
+  // 4) 완주 시간 추출 (HH:MM:SS, HH시 MM분 SS초, 03h 45m 12s, MM:SS.ms 등)
+  const timeCandidates = [];
+  const hmsRegex = /(\d{1,2})\s*[:：시hH]\s*([0-5]?\d)\s*[:：분mM]\s*([0-5]?\d)(?:\s*[.,]\d+)?\s*(?:초|s|S)?/g;
+  for (const line of lines) {
+    const isRecordLine = /net|기록|완주|record|time|official|gross|fin/i.test(line);
+    const isPaceLine = /pace|페이스|\/km|분\/km/i.test(line);
+    if (isPaceLine) continue;
+
+    const matchesInLine = [...line.matchAll(hmsRegex)];
+    for (const m of matchesInLine) {
+      const hh = parseInt(m[1], 10);
+      const mm = parseInt(m[2], 10);
+      const ss = parseInt(m[3], 10);
+      // 페이스(보통 3~12분대, 시가 0이면서 15분 미만)와 구분
+      if (hh === 0 && mm < 15 && (!result.distanceKm || result.distanceKm > 5)) continue;
+      const totalSec = hh * 3600 + mm * 60 + ss;
+      if (totalSec > 0 && totalSec < 48 * 3600) {
+        let score = 1;
+        if (/net/i.test(line)) score += 5;
+        if (isRecordLine) score += 3;
+        if (hh > 0) score += 2;
+        timeCandidates.push({ hh, mm, ss, totalSec, score });
       }
     }
-    result.hours = parseInt(chosen[1], 10);
-    result.minutes = parseInt(chosen[2], 10);
-    result.seconds = parseInt(chosen[3], 10);
-  } else {
-    // MM:SS 형태 (단거리/5K/10K)
-    const msMatch = rawText.match(/(?:기록|time|record)?\s*([1-5]?\d)\s*[:：]\s*([0-5]\d)/i);
-    if (msMatch) {
-      result.hours = 0;
-      result.minutes = parseInt(msMatch[1], 10);
-      result.seconds = parseInt(msMatch[2], 10);
+  }
+
+  if (timeCandidates.length === 0) {
+    // MM:SS 또는 MM분 SS초 fallback
+    const msMatches = [...cleanedRaw.matchAll(/\b([1-5]?\d)\s*[:：분]\s*([0-5]\d)\b/g)];
+    for (const m of msMatches) {
+      const mm = parseInt(m[1], 10);
+      const ss = parseInt(m[2], 10);
+      if (mm * 60 + ss >= 60) {
+        result.hours = 0;
+        result.minutes = mm;
+        result.seconds = ss;
+        break;
+      }
     }
+  } else {
+    timeCandidates.sort((a, b) => b.score - a.score || b.totalSec - a.totalSec);
+    result.hours = timeCandidates[0].hh;
+    result.minutes = timeCandidates[0].mm;
+    result.seconds = timeCandidates[0].ss;
   }
 
   // 5) 배번호 (Bib) 추출
-  const bibMatch = rawText.match(/(?:배번호|참가번호|bib|no\.?)\s*[:：#]?\s*([A-Z0-9\-]{2,12})/i);
+  const bibMatch = cleanedRaw.match(/(?:배번호|참가번호|bib|no\.?|번호)\s*[:：#]?\s*([A-Z0-9\-]{2,12})/i);
   if (bibMatch) {
     result.bibNumber = bibMatch[1].trim();
   }
 
   // 6) 순위 추출
-  const rankMatch = rawText.match(/(?:순위|rank|overall)\s*[:：]?\s*([0-9]+\s*(?:위|\/\s*[0-9]+)?)/i);
+  const rankMatch = cleanedRaw.match(/(?:전체순위|순위|rank|overall|종목순위)\s*[:：]?\s*([0-9]+\s*(?:위|\/\s*[0-9]+)?)/i);
   if (rankMatch) {
     result.rankInfo = rankMatch[1].trim();
   }
 
-  // 7) 대회명 추정 (상단 줄 중 마라톤/대회/레이스 키워드 포함 줄 또는 첫 유의미한 줄)
+  // 7) 심박수 / 칼로리 추출
+  const hrMatch = cleanedRaw.match(/(?:심박|hr|bpm)\s*[:：]?\s*(\d{2,3})/i);
+  if (hrMatch) {
+    const hrVal = parseInt(hrMatch[1], 10);
+    if (hrVal >= 45 && hrVal <= 230) result.avgHeartRate = hrVal;
+  }
+
+  const calMatch = cleanedRaw.match(/(?:칼로리|kcal|cal)\s*[:：]?\s*(\d{2,5})/i);
+  if (calMatch) {
+    result.calories = parseInt(calMatch[1], 10);
+  }
+
+  // 8) 대회명 추정
+  const ignoreWords = /^(기록증|완주증|certificate|record|official|net\s*time|gross\s*time|이름|성명|배번호|순위|날짜|일자|코스|기록)$/i;
   const eventLine = lines.find((l) =>
-    /(마라톤|대회|레이스|런|러닝|그란폰도|트라이애슬론|marathon|run|race|challenge|festival)/i.test(l)
+    !ignoreWords.test(l) &&
+    /(마라톤|대회|레이스|런|러닝|그란폰도|트라이애슬론|marathon|run|race|challenge|festival|cup|open)/i.test(l)
   );
   if (eventLine) {
-    result.eventName = eventLine.replace(/[^가-힣a-zA-Z0-9\s\-_()]/g, '').trim();
-  } else if (lines.length > 0) {
-    result.eventName = lines[0].slice(0, 40);
+    result.eventName = eventLine.replace(/[^가-힣a-zA-Z0-9\s\-_()·]/g, '').trim().slice(0, 50);
+  } else {
+    const meaningful = lines.find((l) => !ignoreWords.test(l) && !/^\d+[.:\-]\d+/.test(l) && l.length >= 3);
+    if (meaningful) result.eventName = meaningful.slice(0, 45);
   }
 
   return result;
@@ -304,6 +397,22 @@ certImageInput.addEventListener('change', async (e) => {
   }
 });
 
+function applyParsedToForm(parsed) {
+  if (parsed.eventName) document.getElementById('eventName').value = parsed.eventName;
+  if (parsed.date) document.getElementById('eventDate').value = parsed.date;
+  if (parsed.sportType) document.getElementById('sportType').value = parsed.sportType;
+  if (parsed.courseCategory) document.getElementById('courseCategory').value = parsed.courseCategory;
+  if (parsed.distanceKm) document.getElementById('distanceKm').value = parsed.distanceKm;
+  if (parsed.hours !== null && parsed.hours !== undefined) document.getElementById('timeHours').value = parsed.hours;
+  if (parsed.minutes !== null && parsed.minutes !== undefined) document.getElementById('timeMinutes').value = parsed.minutes;
+  if (parsed.seconds !== null && parsed.seconds !== undefined) document.getElementById('timeSeconds').value = parsed.seconds;
+  if (parsed.bibNumber) document.getElementById('bibNumber').value = parsed.bibNumber;
+  if (parsed.rankInfo) document.getElementById('rankInfo').value = parsed.rankInfo;
+  if (parsed.avgHeartRate) document.getElementById('avgHeartRate').value = parsed.avgHeartRate;
+  if (parsed.calories) document.getElementById('calories').value = parsed.calories;
+  updateLiveCalcPreview();
+}
+
 runOcrBtn.addEventListener('click', async () => {
   if (!currentUploadedImageBase64) return;
   const progressBox = document.getElementById('ocrProgressBox');
@@ -315,6 +424,9 @@ runOcrBtn.addEventListener('click', async () => {
   runOcrBtn.disabled = true;
 
   try {
+    statusText.textContent = '이미지 대비 및 해상도 최적화 중...';
+    const processedImg = await preprocessImageForOCR(currentUploadedImageBase64, 'high_contrast');
+
     const worker = await Tesseract.createWorker(['kor', 'eng'], 1, {
       logger: (m) => {
         if (m.status === 'recognizing text') {
@@ -328,37 +440,43 @@ runOcrBtn.addEventListener('click', async () => {
       }
     });
 
-    const { data: { text } } = await worker.recognize(currentUploadedImageBase64);
+    await worker.setParameters({
+      tessedit_pageseg_mode: Tesseract.PSM.AUTO
+    });
+
+    const { data: { text } } = await worker.recognize(processedImg);
     await worker.terminate();
 
-    // 원문 표시
-    document.getElementById('rawOcrDetails').classList.remove('hidden');
-    document.getElementById('rawOcrText').textContent = text;
+    // 원문 표시 및 수정 가능하게 설정
+    const rawBox = document.getElementById('rawOcrDetails');
+    const rawTextarea = document.getElementById('rawOcrText');
+    rawBox.classList.remove('hidden');
+    rawBox.open = true;
+    rawTextarea.value = text;
 
-    // 자동 파싱 후 폼 채우기
     const parsed = parseCertificateText(text);
-    if (parsed.eventName) document.getElementById('eventName').value = parsed.eventName;
-    if (parsed.date) document.getElementById('eventDate').value = parsed.date;
-    if (parsed.sportType) document.getElementById('sportType').value = parsed.sportType;
-    if (parsed.courseCategory) document.getElementById('courseCategory').value = parsed.courseCategory;
-    if (parsed.distanceKm) document.getElementById('distanceKm').value = parsed.distanceKm;
-    if (parsed.hours !== null) document.getElementById('timeHours').value = parsed.hours;
-    if (parsed.minutes !== null) document.getElementById('timeMinutes').value = parsed.minutes;
-    if (parsed.seconds !== null) document.getElementById('timeSeconds').value = parsed.seconds;
-    if (parsed.bibNumber) document.getElementById('bibNumber').value = parsed.bibNumber;
-    if (parsed.rankInfo) document.getElementById('rankInfo').value = parsed.rankInfo;
+    applyParsedToForm(parsed);
 
-    updateLiveCalcPreview();
-    statusText.textContent = '인식 완료! 아래 입력 내용을 확인 후 저장하세요.';
+    statusText.textContent = '인식 완료! 잘못 읽힌 항목은 폼이나 원문에서 바로 수정하세요.';
     percentText.textContent = '100%';
     progressBar.style.width = '100%';
-    showToast('기록증 자동 인식이 완료되었습니다!');
+    showToast('기록증 텍스트 추출이 완료되었습니다.');
   } catch (err) {
     console.error('OCR 오류:', err);
-    statusText.textContent = 'OCR 처리 중 오류가 발생했습니다. 직접 입력해 주세요.';
-    showToast('텍스트 인식에 실패했습니다. 오프라인 상태라면 수동 입력이 가능합니다.');
+    statusText.textContent = 'OCR 처리 중 오류가 발생했습니다. 폼에 직접 입력해 주세요.';
+    showToast('텍스트 인식에 실패했습니다. 직접 입력하거나 네트워크 연결을 확인해 주세요.');
   } finally {
     runOcrBtn.disabled = false;
+  }
+});
+
+// 원문 텍스트 수정 후 재추출 버튼 지원
+document.addEventListener('click', (e) => {
+  if (e.target && e.target.id === 'reparseOcrBtn') {
+    const rawText = document.getElementById('rawOcrText').value || '';
+    const parsed = parseCertificateText(rawText);
+    applyParsedToForm(parsed);
+    showToast('수정된 텍스트 기준으로 항목을 다시 채웠습니다.');
   }
 });
 
