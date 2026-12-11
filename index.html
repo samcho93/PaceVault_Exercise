@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#10b981" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>PaceVault - 운동 기록증 OCR & 퍼포먼스 분석</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" href="./icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+  <link rel="stylesheet" href="./styles.css" />
+  <!-- Tesseract.js (OCR 엔진) & Chart.js (데이터 시각화) CDN -->
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 상단 헤더 -->
+    <header class="app-header">
+      <div class="brand">
+        <div class="brand-logo">PV</div>
+        <div>
+          <h1>PaceVault</h1>
+          <p class="subtitle">스마트 운동 기록증 보관소 & 퍼포먼스 분석</p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <button id="installBtn" class="btn btn-outline btn-sm hidden" title="홈 화면에 앱 설치">
+          📲 앱 설치
+        </button>
+        <button id="backupBtn" class="btn btn-ghost btn-sm" title="데이터 백업/복원">
+          💾 백업
+        </button>
+      </div>
+    </header>
+
+    <!-- 메인 콘텐츠 영역 -->
+    <main class="main-content">
+      <!-- 탭 1: 대시보드 & 기록 추이 분석 -->
+      <section id="tab-dashboard" class="tab-panel active">
+        <!-- 종목 필터 -->
+        <div class="filter-bar">
+          <label for="dashboardSportFilter">종목 선택:</label>
+          <select id="dashboardSportFilter" class="select-input">
+            <option value="ALL">전체 운동 종목</option>
+            <option value="마라톤">마라톤 / 러닝</option>
+            <option value="사이클">사이클 / 라이딩</option>
+            <option value="수영">수영</option>
+            <option value="철인3종">철인3종 (트라이애슬론)</option>
+            <option value="등산/트레일">등산 / 트레일런</option>
+            <option value="기타">기타 종목</option>
+          </select>
+        </div>
+
+        <!-- 핵심 KPI 요약 카드 -->
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <span class="kpi-label">총 완주/기록 수</span>
+            <strong class="kpi-value" id="kpiTotalCount">0회</strong>
+            <span class="kpi-sub" id="kpiRecentDate">최근 기록 없음</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">누적 총 거리</span>
+            <strong class="kpi-value" id="kpiTotalDistance">0.0 km</strong>
+            <span class="kpi-sub" id="kpiAvgDistance">평균 0.0 km</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">최고 평균 페이스</span>
+            <strong class="kpi-value accent" id="kpiBestPace">-'--"/km</strong>
+            <span class="kpi-sub" id="kpiBestEvent">-</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">개인 최고 기록 (PB)</span>
+            <strong class="kpi-value warning" id="kpiBestTime">--:--:--</strong>
+            <span class="kpi-sub" id="kpiBestCategory">-</span>
+          </div>
+        </div>
+
+        <!-- 거리별 PB (Personal Best) 하이라이트 배지 -->
+        <div class="card">
+          <div class="card-header">
+            <h2>🏆 주요 코스별 최고 기록 (PB)</h2>
+          </div>
+          <div id="pbBadgesContainer" class="pb-grid">
+            <!-- JS 동적 렌더링 -->
+          </div>
+        </div>
+
+        <!-- 기록 변화 차트 -->
+        <div class="card">
+          <div class="card-header">
+            <h2>📈 기록 및 페이스 변화 추이</h2>
+            <select id="chartMetricSelect" class="select-input select-sm">
+              <option value="pace">평균 페이스 (분/km)</option>
+              <option value="speed">평균 속도 (km/h)</option>
+              <option value="distance">운동 거리 (km)</option>
+              <option value="duration">완주 시간 (분)</option>
+            </select>
+          </div>
+          <div class="chart-container">
+            <canvas id="trendChart"></canvas>
+          </div>
+          <p class="chart-hint" id="chartHintText">기록을 2개 이상 등록하면 추이 그래프가 표시됩니다.</p>
+        </div>
+
+        <!-- 종목별 비중 차트 -->
+        <div class="card">
+          <div class="card-header">
+            <h2>📊 종목별 활동 분포</h2>
+          </div>
+          <div class="chart-container chart-sm">
+            <canvas id="sportDoughnutChart"></canvas>
+          </div>
+        </div>
+      </section>
+
+      <!-- 탭 2: 기록증 OCR 인식 & 등록 -->
+      <section id="tab-register" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <h2>📷 운동 기록증 스캔 (OCR 자동 인식)</h2>
+            <span class="badge badge-info">한국어 + 영어 지원</span>
+          </div>
+          <p class="help-text">
+            마라톤 모바일 기록증 캡처 이미지나 종이 기록증 사진을 업로드하면 대회명, 날짜, 종목/거리, 완주 기록을 자동으로 추출합니다.
+          </p>
+
+          <!-- 이미지 업로드 드롭존 -->
+          <div class="upload-zone" id="uploadZone">
+            <input type="file" id="certImageInput" accept="image/*" hidden />
+            <div id="uploadPlaceholder" class="upload-placeholder">
+              <div class="upload-icon">📄</div>
+              <p><strong>기록증 사진 선택 또는 촬영</strong></p>
+              <span>JPG, PNG, WEBP 지원 (이미지 압축 후 로컬에 안전하게 보관)</span>
+            </div>
+            <img id="certPreviewImg" class="cert-preview hidden" alt="기록증 미리보기" />
+          </div>
+
+          <div class="upload-actions">
+            <button type="button" id="selectImgBtn" class="btn btn-secondary">🖼️ 이미지 불러오기</button>
+            <button type="button" id="runOcrBtn" class="btn btn-primary" disabled>🔍 기록증 텍스트 인식</button>
+          </div>
+
+          <!-- OCR 진행 상태 표시 -->
+          <div id="ocrProgressBox" class="ocr-progress hidden">
+            <div class="progress-top">
+              <span id="ocrStatusText">OCR 엔진 초기화 중...</span>
+              <span id="ocrPercentText">0%</span>
+            </div>
+            <div class="progress-bar-bg">
+              <div id="ocrProgressBar" class="progress-bar-fill" style="width: 0%"></div>
+            </div>
+          </div>
+
+          <!-- OCR 원문 확인 토글 -->
+          <details id="rawOcrDetails" class="raw-ocr-box hidden">
+            <summary>인식된 원본 텍스트 확인 (수동 참고용)</summary>
+            <pre id="rawOcrText"></pre>
+          </details>
+        </div>
+
+        <!-- 기록 저장 폼 -->
+        <form id="recordForm" class="card">
+          <div class="card-header">
+            <h2>✍️ 운동 기록 상세 정보</h2>
+            <button type="button" id="resetFormBtn" class="btn btn-ghost btn-sm">초기화</button>
+          </div>
+
+          <div class="form-grid">
+            <div class="form-group full">
+              <label for="eventName">대회명 / 운동 제목 *</label>
+              <input type="text" id="eventName" placeholder="예: 2026 서울마라톤 / 한강 아침 러닝" required />
+            </div>
+
+            <div class="form-group">
+              <label for="sportType">운동 종목 *</label>
+              <select id="sportType" required>
+                <option value="마라톤">마라톤 / 러닝</option>
+                <option value="사이클">사이클 / 라이딩</option>
+                <option value="수영">수영</option>
+                <option value="철인3종">철인3종</option>
+                <option value="등산/트레일">등산 / 트레일런</option>
+                <option value="기타">기타</option>
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label for="eventDate">운동 날짜 *</label>
+              <input type="date" id="eventDate" required />
+            </div>
+
+            <div class="form-group">
+              <label for="courseCategory">코스 구분</label>
+              <select id="courseCategory">
+                <option value="Full (42.195km)">Full (42.195km)</option>
+                <option value="Half (21.0975km)">Half (21.0975km)</option>
+                <option value="10K (10km)">10K (10km)</option>
+                <option value="5K (5km)">5K (5km)</option>
+                <option value="직접입력" selected>직접 입력 / 일반</option>
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label for="distanceKm">거리 (km) *</label>
+              <input type="number" id="distanceKm" step="0.001" min="0.01" placeholder="42.195" required />
+            </div>
+
+            <div class="form-group full">
+              <label>완주 시간 (시 : 분 : 초) *</label>
+              <div class="time-inputs">
+                <input type="number" id="timeHours" min="0" max="99" placeholder="시 (03)" value="0" />
+                <span>:</span>
+                <input type="number" id="timeMinutes" min="0" max="59" placeholder="분 (45)" required />
+                <span>:</span>
+                <input type="number" id="timeSeconds" min="0" max="59" placeholder="초 (12)" required />
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label for="bibNumber">배번호 (Bib No.)</label>
+              <input type="text" id="bibNumber" placeholder="예: A-10492" />
+            </div>
+
+            <div class="form-group">
+              <label for="rankInfo">순위 / 그룹 순위</label>
+              <input type="text" id="rankInfo" placeholder="예: 전체 142위 / 30대 28위" />
+            </div>
+
+            <div class="form-group">
+              <label for="avgHeartRate">평균 심박수 (bpm)</label>
+              <input type="number" id="avgHeartRate" min="40" max="240" placeholder="예: 162" />
+            </div>
+
+            <div class="form-group">
+              <label for="calories">소모 칼로리 (kcal)</label>
+              <input type="number" id="calories" min="0" placeholder="예: 2450" />
+            </div>
+
+            <div class="form-group full">
+              <label for="memo">메모 / 컨디션 / 날씨</label>
+              <textarea id="memo" rows="2" placeholder="날씨, 페이스 전략, 신발 정보 등을 기록하세요."></textarea>
+            </div>
+          </div>
+
+          <!-- 자동 계산된 페이스/속도 미리보기 -->
+          <div class="calc-preview-bar">
+            <div>
+              <span>예상 평균 페이스:</span>
+              <strong id="previewPace">-'--"/km</strong>
+            </div>
+            <div>
+              <span>예상 평균 속도:</span>
+              <strong id="previewSpeed">0.0 km/h</strong>
+            </div>
+          </div>
+
+          <button type="submit" class="btn btn-primary btn-block">💾 기록 및 기록증 저장하기</button>
+        </form>
+      </section>
+
+      <!-- 탭 3: 기록증 보관함 (갤러리 & 상세 보기) -->
+      <section id="tab-vault" class="tab-panel">
+        <div class="vault-controls">
+          <input type="search" id="searchInput" class="search-input" placeholder="대회명, 배번호, 메모 검색..." />
+          <select id="vaultSportFilter" class="select-input">
+            <option value="ALL">전체 종목</option>
+            <option value="마라톤">마라톤</option>
+            <option value="사이클">사이클</option>
+            <option value="수영">수영</option>
+            <option value="철인3종">철인3종</option>
+            <option value="등산/트레일">등산/트레일</option>
+            <option value="기타">기타</option>
+          </select>
+        </div>
+
+        <div id="recordsList" class="records-list">
+          <!-- JS 동적 렌더링 -->
+        </div>
+      </section>
+    </main>
+
+    <!-- 하단 네비게이션 바 -->
+    <nav class="bottom-nav">
+      <button class="nav-item active" data-target="tab-dashboard">
+        <span class="nav-icon">📊</span>
+        <span class="nav-label">분석·추이</span>
+      </button>
+      <button class="nav-item" data-target="tab-register">
+        <span class="nav-icon">📷</span>
+        <span class="nav-label">기록증 등록</span>
+      </button>
+      <button class="nav-item" data-target="tab-vault">
+        <span class="nav-icon">🏅</span>
+        <span class="nav-label">기록증 보관함</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- 기록증 상세 보기 모달 -->
+  <div id="detailModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" id="closeModalBackdrop"></div>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="modalTitle">기록증 상세 정보</h3>
+        <button id="closeModalBtn" class="btn-icon" aria-label="닫기">✕</button>
+      </div>
+      <div class="modal-body" id="modalBody">
+        <!-- 동적 콘텐츠 -->
+      </div>
+      <div class="modal-footer">
+        <button id="deleteRecordBtn" class="btn btn-danger">🗑️ 삭제</button>
+        <button id="closeModalFooterBtn" class="btn btn-secondary">닫기</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 백업 / 복원 모달 -->
+  <div id="backupModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" id="closeBackupBackdrop"></div>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>💾 데이터 백업 및 복원</h3>
+        <button id="closeBackupBtn" class="btn-icon">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="help-text">
+          모든 운동 기록과 기록증 이미지는 현재 기기 브라우저(IndexedDB)에 안전하게 저장됩니다. 기기 변경 시 JSON 파일로 내보내거나 불러올 수 있습니다.
+        </p>
+        <div class="backup-actions">
+          <button id="exportJsonBtn" class="btn btn-primary btn-block">📤 전체 기록 내보내기 (JSON 백업)</button>
+          <label class="btn btn-secondary btn-block file-label">
+            📥 백업 파일 불러오기 (복원)
+            <input type="file" id="importJsonInput" accept=".json" hidden />
+          </label>
+          <button id="loadSampleBtn" class="btn btn-outline btn-block">✨ 샘플 마라톤/운동 데이터 추가하기</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 토스트 알림 -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="./app.js"></script>
+</body>
+</html>
